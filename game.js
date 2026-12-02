@@ -218,6 +218,14 @@ const STAT_DEFS = {
     // +1 shield radius per pick, cap 5. Base radius 3 (Lv0), max 8.
     { key: 'shield', name: 'Shield', cap: 5, effect: '+25% fire rate, +1 shield radius' },
   ],
+  lantern: [
+    // v258: the Outpost finally has an XP track (Sam: its flat 3x
+    // place radius was OP from the start). Range, cap 4: +3 place
+    // radius per pick, from the default 6 up to 18 (the old flat 3x).
+    // The radius is read live by outpostPlaceRadius, like the
+    // Laser's shield radius — no applyStat work needed.
+    { key: 'range', name: 'Range', cap: 4, effect: '+3 place radius' },
+  ],
 };
 // Fresh per-stat levels for a weapon type (0 = base value, cap = maxed).
 function initWeaponStats(type) {
@@ -489,6 +497,16 @@ const MOLE_LIFETIME_MAX_L1 = 24;   // v192: BLUE digger lifetime at Dig 0 (was 4
 function moleDamageAt(lv) { return 1 + Math.floor(lv / 3); }
 function moleLifetimeMinAt(lv) { return MOLE_LIFETIME_MIN_L1 + 2 * lv; }
 function moleLifetimeMaxAt(lv) { return MOLE_LIFETIME_MAX_L1 + 2 * lv; }
+// v258: BLUE Digger chips constantly but rarely lands a hit (Sam: it
+// was OP by concentrating on one cell, even at 1 damage). It digs
+// 5x/sec now, but only a 10% chance of dealing its full damage —
+// most digs deal 0 (the rock still flashes and a "0" shows), so
+// even weak rock takes time to get through. The lifetime is
+// cell-based (t.dug counts broken cells), NOT time-based, so it is
+// unchanged — the Digger still digs the same number of cells before
+// dying, it just takes longer per cell now. Red moles are untouched.
+const MOLE_DIG_INTERVAL = 0.2; // seconds between BLUE dig attempts (was 1.0)
+const MOLE_HIT_CHANCE = 0.1;   // chance a BLUE dig lands its full damage
 // v192: what the NEXT Dig pick does, for the card sub (like
 // magnetNextEffect) — damage only on picks 3 and 6, lifetime every pick.
 function moleNextEffect(n) {
@@ -5007,7 +5025,7 @@ function buildCardPool() { return [
   { kind: 'turret', type: 'wall', title: 'Wall', icon: ICONS.wall, sub: '2x2 defensive barrier.' },
   { kind: 'turret', type: 'waypoint', title: 'Waypoint', icon: ICONS.waypoint, sub: 'Cannons aim at the nearest waypoint.' },
   // Stat cards, generated from STAT_DEFS (cannon/bloom/gather/wall/
-  // laser/mole). Wall stats are gated on the Wall being unlocked (see
+  // laser/mole/lantern). Wall stats are gated on the Wall being unlocked (see
   // availableCards), so they never appear before you can place one.
   // Laser stats need a Laser placed (S.weapons.laser is created on
   // first placement), so the Shield card never appears before one;
@@ -5016,7 +5034,7 @@ function buildCardPool() { return [
   // survival — the filter lets them in here, and the generic stat
   // machinery deals and picks them with no gold. On main shopOnly
   // still means what it says: they're shop-only gold cards there.
-  ...['cannon', 'bloom', 'gather', 'wall', 'laser', 'mole'].flatMap(weapon =>
+  ...['cannon', 'bloom', 'gather', 'wall', 'laser', 'mole', 'lantern'].flatMap(weapon =>
     STAT_DEFS[weapon].filter(d => !d.shopOnly || SURVIVAL).map(d => ({
       kind: 'stat', weapon, stat: d.key, cap: d.cap,
       title: d.name, icon: STAT_ICONS[weapon + '-' + d.key] || ICONS[weapon], effect: d.effect,
@@ -5185,7 +5203,7 @@ function projCost() {
 // digger, harvester, outpost, waypoint. Within a unit, stats follow
 // the STAT_DEFS order (Damage, Fire rate, Projectiles, Penetration).
 const CARD_UNIT_ORDER = ['cannon', 'laser', 'wall', 'bloom', 'mole', 'gather', 'lantern', 'waypoint'];
-const CARD_STAT_ORDER = ['dmg', 'rate', 'proj', 'pen', 'shield', 'reinforce', 'dig', 'field', 'count'];
+const CARD_STAT_ORDER = ['dmg', 'rate', 'proj', 'pen', 'shield', 'reinforce', 'dig', 'field', 'count', 'range'];
 function cardDealRank(p) {
   // [group, unitIdx, kindIdx, statIdx] — group 0 = unit upgrade,
   // 1 = teleport/passive, 2 = gold. Lower sorts first.
@@ -5344,6 +5362,8 @@ function offerCards() {
       // v194: the Reinforce card's mix varies per level too (size
       // only on picks 1, 3 and 5, HP every pick).
       if (p.weapon === 'wall' && p.stat === 'reinforce') sub = wallNextEffect(cur);
+      // v258: the Range card shows the next pick's radius jump.
+      if (p.weapon === 'lantern' && p.stat === 'range') sub = outpostRangeNextEffect(cur);
       el.dataset.weapon = p.weapon;
       el.dataset.stat = p.stat;
       if (p.weapon === 'cannon' && p.stat === 'dmg') evoLine = `<span class="evoline">${ICONS.evoPaint} EVO</span>`;
@@ -5709,9 +5729,21 @@ const WALL_SHADE = 3; // mid grey ([107,114,128]) — reads as stone, distinct f
 // Survival placement: units go near your base, not anywhere lit.
 // (Matches fogDist, so an outpost extends the placeable range by 6.)
 const PLACE_RADIUS = 6;
-const OUTPOST_PLACE_RADIUS = PLACE_RADIUS * 3; // v180: outposts anchor
-// within 3x the normal radius (18 cells) — the old anywhere-in-cleared-
-// fog rule is gone (Sam: it felt cheaty once half the map was uncovered).
+// v258: Outpost place radius is level-based now (Sam: the flat 3x was
+// OP from the start). It starts at the default base radius (6) and
+// works up +3 per Range pick, to 18 at Lv4 (the old flat 3x).
+// Read live, like the Laser's shield radius — no applyStat work.
+function outpostRangeLevel() {
+  const w = S.weapons.lantern;
+  return (w && w.stats ? (w.stats.range || 0) : 0);
+}
+function outpostPlaceRadius() {
+  return PLACE_RADIUS + 3 * outpostRangeLevel();
+}
+function outpostRangeNextEffect(n) {
+  // v258: the Range card sub shows the next pick's radius jump.
+  return `Place radius ${PLACE_RADIUS + 3 * n} → ${PLACE_RADIUS + 3 * (n + 1)}`;
+}
 function nearBase(cx, cy, r) {
   if (r === undefined) r = PLACE_RADIUS;
   for (const t of S.turrets) {
@@ -5969,13 +6001,15 @@ function placeTurretAt(sx, sy) {
   if (SURVIVAL) {
     if (type === 'lantern') {
       // Outpost (v180, Sam): no more anywhere-in-cleared-fog — it must
-      // land within 3x the normal radius of a living BLUE unit, on any
+      // land within its place radius of a living BLUE unit, on any
       // visible ground (fog-clear; near-base cells are clear by
-      // construction, at 3x the check matters). That's how you extend
-      // past the build discs, but bounded: drop an outpost at the edge
-      // of the revealed area and it becomes a new anchor for the next
-      // units — it just can't leap halfway across a half-cleared map.
-      if (!nearBase(cx, cy, OUTPOST_PLACE_RADIUS) || S.fog[pi] !== 0) {
+      // construction, at a longer radius the check matters). That's how
+      // you extend past the build discs, but bounded: drop an outpost
+      // at the edge of the revealed area and it becomes a new anchor
+      // for the next units — it just can't leap halfway across a
+      // half-cleared map. v258: the radius is level-based now (6 at
+      // Range 0, +3 per pick, to 18 at Lv4) — no more flat 3x.
+      if (!nearBase(cx, cy, outpostPlaceRadius()) || S.fog[pi] !== 0) {
         S.rings.push({ x: cx + 0.5, y: cy + 0.5, t: 0, css: '#ef4444', dead: false });
         return;
       }
@@ -6455,7 +6489,10 @@ function update(dt) {
         }
       };
       t.digT += dt;
-      if (t.digT >= TURRET.mole.interval) {
+      // v258: BLUE Diggers chip constantly (fast, mostly whiffs); red
+      // moles keep the old 1s cadence and hit every dig.
+      const digInterval = t.color === BLUE ? MOLE_DIG_INTERVAL : TURRET.mole.interval;
+      if (t.digT >= digInterval) {
         t.digT = 0;
         if (t.color === BLUE) {
           // Flag steering, every tick: retarget on arrival / staleness /
@@ -6484,7 +6521,12 @@ function update(dt) {
             // Dig: damage the rock. If it breaks, move in.
             // Red gets no blue weapon bonus.
             const w = S.weapons.mole;
-            const dmg = TURRET.mole.dmg + (t.color === BLUE && w ? w.dmgBonus : 0);
+            const fullDmg = TURRET.mole.dmg + (t.color === BLUE && w ? w.dmgBonus : 0);
+            // v258: a BLUE Digger's dig usually whiffs — it chips
+            // constantly (the rock flashes, a "0" shows) but only
+            // rarely lands its full damage. Red moles are unchanged.
+            let dmg = fullDmg;
+            if (t.color === BLUE && Math.random() >= MOLE_HIT_CHANCE) dmg = 0;
             const broken = damageBlock(ni, dmg, t.color, t.x + 0.5, t.y + 0.5, 0, 0, false);
             if (broken) {
               // Dug rock becomes open cave (EMPTY) for both colors.
@@ -7313,7 +7355,7 @@ function render() {
   // Build range (survival, proximity-gated units): while placing, show
   // the discs around your base units that a new unit must land inside.
   // A tap outside every disc is why the red ring rejects it. Outpost
-  // shows wider discs (OUTPOST_PLACE_RADIUS, v180) around the same
+  // shows wider discs (outpostPlaceRadius, v180, level-based v258) around the same
   // units. Teleport shows the same discs, but only in its destination
   // stage (after a weapon is picked) — pick stage shows unit rings
   // instead — and only around Cannons and Outposts, the only teleport
@@ -7322,7 +7364,7 @@ function render() {
   // proximity rule (fog shows where you can place), so no discs there.
   let discR = 0, discBases = false;
   if (SURVIVAL && S.placing) {
-    discR = S.placing.type === 'lantern' ? OUTPOST_PLACE_RADIUS : PLACE_RADIUS;
+    discR = S.placing.type === 'lantern' ? outpostPlaceRadius() : PLACE_RADIUS;
     discBases = S.placing.type === 'bloom';
   } else if (SURVIVAL && S.teleporting && S.teleporting.stage === 'dest') { discR = teleportRadius(); discBases = true; }
   if (discR > 0) {
