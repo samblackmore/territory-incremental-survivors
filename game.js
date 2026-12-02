@@ -505,7 +505,7 @@ function moleLifetimeMaxAt(lv) { return MOLE_LIFETIME_MAX_L1 + 2 * lv; }
 // cell-based (t.dug counts broken cells), NOT time-based, so it is
 // unchanged — the Digger still digs the same number of cells before
 // dying, it just takes longer per cell now. Red moles are untouched.
-const MOLE_DIG_INTERVAL = 0.2; // seconds between BLUE dig attempts (was 1.0)
+const MOLE_DIG_INTERVAL = 0.4; // seconds between BLUE dig attempts (v259: halved the attack rate — was 0.2, now 2.5 digs/sec)
 const MOLE_HIT_CHANCE = 0.1;   // chance a BLUE dig lands its full damage
 // v192: what the NEXT Dig pick does, for the card sub (like
 // magnetNextEffect) — damage only on picks 3 and 6, lifetime every pick.
