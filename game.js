@@ -5747,7 +5747,9 @@ function outpostRangeNextEffect(n) {
 function nearBase(cx, cy, r) {
   if (r === undefined) r = PLACE_RADIUS;
   for (const t of S.turrets) {
-    if (t.dead || t.color !== BLUE) continue;
+    // v262: Diggers do not count as base area — a roaming Digger deep
+    // in a cave must not let you place units there.
+    if (t.dead || t.color !== BLUE || t.type === 'mole') continue;
     const dx = t.x - cx, dy = t.y - cy;
     if (dx * dx + dy * dy <= r * r) return true;
   }
