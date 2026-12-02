@@ -6295,6 +6295,8 @@ const CLOUD_DRIFT_Y = 0.002; // stays small, so the motion is mostly horizontal
 const CLOUD_BREATHE_AMP = 0.08; // slow grow/shrink pulse on the value
 const CLOUD_BREATHE_PERIOD = 360; // seconds (v252: doubled again, half speed)
 const CLOUD_RECOMPUTE_EVERY = 0.25; // seconds between re-samples
+const CLOUD_CRUNCH_EDGE0 = 0.68; // v260: smoothstep start — below this the land is fully sunny; power 3 alone could not reach the darkest shade (the noise tops out too low after cubing), so the crunch is a smoothstep that guarantees the clouds still hit dark
+const CLOUD_CRUNCH_EDGE1 = 0.88; // v260: smoothstep end — above this is fully dark cloud; the 0.2-wide transition is the fast gradient between sunny and cloud
 function recomputeShade() {
   if (!S || !S.shade || !S.shadeNoise) return;
   const cols = cfg.cols, rows = cfg.rows;
@@ -6309,7 +6311,10 @@ function recomputeShade() {
       const i = y * cols + x;
       if (wallCells.has(i)) continue;
       const v = S.shadeNoise((x / cols) * 4.5 + 10 + ox, (y / rows) * 4.5 + 10 + oy) + breathe;
-      S.shade[i] = Math.round(Math.max(0, Math.min(1, v)) * 7);
+      const cv = Math.max(0, Math.min(1, v));
+      const ct = Math.max(0, Math.min(1, (cv - CLOUD_CRUNCH_EDGE0) / (CLOUD_CRUNCH_EDGE1 - CLOUD_CRUNCH_EDGE0)));
+      const cs = ct * ct * (3 - 2 * ct); // smoothstep — fast edge between sunny and cloud
+      S.shade[i] = Math.round(cs * 7);
     }
   }
 }
@@ -8096,6 +8101,19 @@ function tryWaypointRemove(sx, sy) {
   }
   return true;
 }
+// v261: tap a living BLUE Outpost to destroy it — frees its capacity so
+// a new Outpost can be placed elsewhere, letting the base expand in
+// another direction. Coin first (a coin on an Outpost collects, it
+// does not destroy it), then waypoint, then Outpost.
+function tryOutpostRemove(sx, sy) {
+  const wpt = screenToWorld(sx, sy);
+  const cx = Math.floor(wpt.x / CELL_PX), cy = Math.floor(wpt.y / CELL_PX);
+  const idx = S.turrets.findIndex(t => !t.dead && t.color === BLUE && t.type === 'lantern' && t.x === cx && t.y === cy);
+  if (idx < 0) return false;
+  S.turrets.splice(idx, 1);
+  spawnBurst(cx + 0.5, cy + 0.5, '#9ca3af'); // grey puff: outpost gone
+  return true;
+}
 const pointers = new Map(); // pointerId -> {x, y} in client px
 let pinchD0 = 0;
 let downPos = null, panning = false;
@@ -8139,7 +8157,7 @@ function endPointer(e) {
       else if (S.placing) placeTurretAt(downPos.x, downPos.y); // placement eats the tap
       else if (S.teleporting) handleTeleportTap(downPos.x, downPos.y); // teleport eats the tap
       else if (tryChipDoubleTap(downPos.x, downPos.y)) { /* debug level grant */ }
-      else if (!tapCoin(downPos.x, downPos.y)) tryWaypointRemove(downPos.x, downPos.y); // coin first (a coin on a waypoint collects, it does not remove it), then free waypoint removal
+      else if (!tapCoin(downPos.x, downPos.y) && !tryWaypointRemove(downPos.x, downPos.y)) tryOutpostRemove(downPos.x, downPos.y); // coin first (a coin on a waypoint/outpost collects, it does not remove it), then waypoint, then outpost removal
     }
     downPos = null; panning = false;
   } else if (pointers.size === 1) {
