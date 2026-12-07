@@ -1757,7 +1757,7 @@ function loadRun() {
     // v250: rebuild the cloud noise from the save's seed (newGame built
     // it from a random seed) so Continue resumes the same clouds.
     S.shadeNoise = makeNoise2D(mulberry32(S.seed + SHADE_SEED_OFFSET));
-    S.cloudReT = 0; // re-sample on the next tick
+    buildCloudLayer(); // v263: re-bake the scrolling cloud layer
     S.runXp = d.runXp || 0; S.runGold = d.runGold || 0;
     S.commander = d.commander; S.scoutBonusTaken = !!d.scoutBonusTaken;
     S.runUnits = d.runUnits || {}; S.runUnlocks = (d.runUnlocks || []).map(id => ACHIEVEMENTS.find(a => a.id === id)).filter(Boolean);
@@ -3246,7 +3246,7 @@ function newGame() {
   // offset), so it can be rebuilt from S.seed on load — the clouds
   // resume instead of jumping. Rock HP keeps the rng-stream noise.
   S.shadeNoise = makeNoise2D(mulberry32(seed + SHADE_SEED_OFFSET));
-  S.cloudReT = 0;
+  buildCloudLayer(); // v263: bake the scrolling cloud layer from this seed
   // Raw fbm clusters in the middle (0.16–0.89 on a typical map), so the
   // lightest and darkest rock never appeared. Normalize per map: stretch
   // the observed range to 0–1, so all 8 HP levels show up every seed.
@@ -3271,9 +3271,10 @@ function newGame() {
   for (let y = 0; y < cfg.rows; y++) {
     for (let x = 0; x < cfg.cols; x++) {
       const i = y * cfg.cols + x;
-      // Visual shade for empty cells (Perlin, no gameplay effect).
-      // v250: sampled from the dedicated shade stream (drifts over time).
-      shade[i] = Math.round(S.shadeNoise((x / cfg.cols) * 4.5 + 10, (y / cfg.rows) * 4.5 + 10) * 7);
+      // Visual shade for empty cells — v263: the terrain stays at its
+      // sunny base shade (0); the clouds are a scrolling layer now,
+      // not per-cell shade, so nothing here varies by cell.
+      shade[i] = 0;
       if (cave[i]) { cells[i] = EMPTY; continue; }
       cells[i] = WHITE;
       const m = 3 + Math.round(norm(raw[i]) * 7);
@@ -6287,38 +6288,89 @@ function spawnSparkle() {
 // v250: drifting clouds — the Perlin shade field re-samples over time,
 // so the dark patches drift and grow/shrink like cloud shadows. The
 // shade is purely visual (rock HP uses a different field), and the
-// noise lives on its own dedicated stream (seed + SHADE_SEED_OFFSET)
-// so it can be rebuilt from S.seed anywhere — newGame and loadRun
-// both set it, so Continue resumes the same clouds, no jump.
-// The cloud clock is S.time (already saved, frozen when paused).
+// v263: clouds are a scrolling LAYER, not per-cell shade. The old
+// per-cell re-sample made every cell snap between 8 discrete shade
+// steps — the jumping Sam found distracting. Now the same Perlin
+// noise is baked once into an offscreen canvas (smoothstep-crunch,
+// v260 edges) and the whole layer slides across the grid at a steady
+// sub-cell pace, so a cloud edge glides over a cell instead of the
+// cell snapping. The pattern tiles horizontally (sampled on a
+// cylinder), so the scroll wraps seamlessly; it will not always
+// align with the game grid, by design. The terrain underneath stays
+// at its sunny base shade (0) — the layer does the darkening.
+// The noise lives on its own dedicated stream (seed +
+// SHADE_SEED_OFFSET) so it can be rebuilt from S.seed anywhere —
+// newGame and loadRun both set it, so Continue resumes the same
+// clouds, no jump. The cloud clock is S.time (already saved, frozen
+// when paused).
 const SHADE_SEED_OFFSET = 424242;
-const CLOUD_DRIFT_X = 0.03; // noise-units/sec — directional clouds (v257): faster lateral slide so the patches blow sideways across the land; the slow breathe underneath is the undulation
-const CLOUD_DRIFT_Y = 0.002; // stays small, so the motion is mostly horizontal
-const CLOUD_BREATHE_AMP = 0.08; // slow grow/shrink pulse on the value
-const CLOUD_BREATHE_PERIOD = 360; // seconds (v252: doubled again, half speed)
-const CLOUD_RECOMPUTE_EVERY = 0.25; // seconds between re-samples
-const CLOUD_CRUNCH_EDGE0 = 0.68; // v260: smoothstep start — below this the land is fully sunny; power 3 alone could not reach the darkest shade (the noise tops out too low after cubing), so the crunch is a smoothstep that guarantees the clouds still hit dark
-const CLOUD_CRUNCH_EDGE1 = 0.88; // v260: smoothstep end — above this is fully dark cloud; the 0.2-wide transition is the fast gradient between sunny and cloud
-function recomputeShade() {
-  if (!S || !S.shade || !S.shadeNoise) return;
-  const cols = cfg.cols, rows = cfg.rows;
-  const t = S.time || 0;
-  const breathe = CLOUD_BREATHE_AMP * Math.sin((2 * Math.PI * t) / CLOUD_BREATHE_PERIOD);
-  const ox = t * CLOUD_DRIFT_X, oy = t * CLOUD_DRIFT_Y;
-  // Wall cells keep WALL_SHADE (3) — never re-sampled.
-  const wallCells = new Set();
-  for (const b of liveWallBlocks()) for (const ci of (b.cells || [])) wallCells.add(ci);
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      const i = y * cols + x;
-      if (wallCells.has(i)) continue;
-      const v = S.shadeNoise((x / cols) * 4.5 + 10 + ox, (y / rows) * 4.5 + 10 + oy) + breathe;
-      const cv = Math.max(0, Math.min(1, v));
-      const ct = Math.max(0, Math.min(1, (cv - CLOUD_CRUNCH_EDGE0) / (CLOUD_CRUNCH_EDGE1 - CLOUD_CRUNCH_EDGE0)));
-      const cs = ct * ct * (3 - 2 * ct); // smoothstep — fast edge between sunny and cloud
-      S.shade[i] = Math.round(cs * 7);
+const CLOUD_PX_PER_CELL = 4; // pattern-canvas resolution — 4px per cell keeps the cloud edges smooth when the layer is drawn scaled up
+const CLOUD_TILE_BLEND_CELLS = 8; // the leftmost 8 cells blend toward the value one period right, so the left edge matches the right edge and the layer tiles horizontally
+const CLOUD_SCROLL_CELLS_PER_SEC = 0.67; // the layer slides ~2/3 cell/sec — a patch crosses the 100-cell map in ~2.5 min, the v257 pace
+const CLOUD_MAX_ALPHA = 0.4; // darkest cloud opacity (dark-navy overlay)
+const CLOUD_BREATHE_AMP = 0.08; // slow grow/shrink pulse on the layer's opacity
+const CLOUD_BREATHE_PERIOD = 360; // seconds
+const CLOUD_CRUNCH_EDGE0 = 0.68; // v260: smoothstep start — below this the land is fully sunny
+const CLOUD_CRUNCH_EDGE1 = 0.88; // v260: smoothstep end — above this is fully dark cloud
+function buildCloudLayer() {
+  // Bake the cloud pattern into an offscreen canvas, once per seed.
+  // No-ops (leaves S.cloudCanvas null) where there is no real canvas
+  // 2d context — the harness's fake document, for one.
+  if (!S || !S.shadeNoise) return;
+  S.cloudCanvas = null;
+  try {
+    const cw = cfg.cols * CLOUD_PX_PER_CELL, ch = cfg.rows * CLOUD_PX_PER_CELL;
+    const cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    const cctx = (typeof cv.getContext === 'function') ? cv.getContext('2d') : null;
+    if (!cctx) return;
+    const img = cctx.createImageData(cw, ch);
+    const data = img.data;
+    const blendPx = CLOUD_TILE_BLEND_CELLS * CLOUD_PX_PER_CELL;
+    for (let py = 0; py < ch; py++) {
+      const v = py / ch;
+      for (let px = 0; px < cw; px++) {
+        const u = px / cw;
+        const nx = u * 4.5 + 10;
+        const ny = v * 4.5 + 10;
+        let nv = S.shadeNoise(nx, ny);
+        if (px < blendPx) {
+          // Tile blend: near the left edge, blend toward the value one
+          // period to the right, so the left edge matches the right
+          // edge and the scroll wraps seamlessly.
+          const nvWrap = S.shadeNoise(nx + 4.5, ny);
+          const t = px / blendPx;
+          nv = nvWrap + (nv - nvWrap) * t;
+        }
+        const cvv = Math.max(0, Math.min(1, nv));
+        const ct = Math.max(0, Math.min(1, (cvv - CLOUD_CRUNCH_EDGE0) / (CLOUD_CRUNCH_EDGE1 - CLOUD_CRUNCH_EDGE0)));
+        const cs = ct * ct * (3 - 2 * ct);
+        const a = Math.round(cs * CLOUD_MAX_ALPHA * 255);
+        const idx = (py * cw + px) * 4;
+        data[idx] = 11; data[idx + 1] = 14; data[idx + 2] = 22; data[idx + 3] = a;
+      }
     }
-  }
+    cctx.putImageData(img, 0, 0);
+    S.cloudCanvas = cv;
+  } catch (e) { S.cloudCanvas = null; }
+}
+function cloudOffsetX() {
+  // World-px scroll offset — smooth (sub-cell), wraps every map width.
+  const mapW = cfg.cols * CELL_PX;
+  return ((S.time || 0) * CLOUD_SCROLL_CELLS_PER_SEC * CELL_PX) % mapW;
+}
+function drawCloudLayer() {
+  if (!S || !S.cloudCanvas) return;
+  const mapW = cfg.cols * CELL_PX, mapH = cfg.rows * CELL_PX;
+  const off = cloudOffsetX();
+  const t = S.time || 0;
+  const breathe = 1 + CLOUD_BREATHE_AMP * Math.sin((2 * Math.PI * t) / CLOUD_BREATHE_PERIOD);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true; // smooth the 4px/cell pattern as it scales up and slides sub-cell
+  ctx.globalAlpha = Math.max(0, Math.min(1, breathe));
+  ctx.drawImage(S.cloudCanvas, -off, 0, mapW, mapH);
+  ctx.drawImage(S.cloudCanvas, -off + mapW, 0, mapW, mapH);
+  ctx.restore();
 }
 function updateSparkles(dt) {
   if (!S) return;
@@ -6338,10 +6390,9 @@ function update(dt) {
   // a placement, or a teleport skips the tick).
   S.saveT = (S.saveT || AUTOSAVE_EVERY) - dt;
   if (S.saveT <= 0) { S.saveT = AUTOSAVE_EVERY; autoSave(); }
-  // v250: drifting clouds — re-sample the shade field a few times a
-  // second; the clock is S.time, so it freezes when paused.
-  S.cloudReT = (S.cloudReT || 0) - dt;
-  if (S.cloudReT <= 0) { S.cloudReT = CLOUD_RECOMPUTE_EVERY; recomputeShade(); }
+  // v263: no per-frame cloud re-sample — the cloud layer is baked
+  // once per seed (buildCloudLayer) and scrolls from S.time at draw
+  // time, so it freezes when paused and costs nothing per frame.
   updateUnlockFlies(dt); // v174: card -> bar icon flight after an unlock pick
   // v202: achievements, checked once a second (the survive-time and
   // per-run totals only change on a clock; rescue/laser events call
@@ -7135,6 +7186,9 @@ function render() {
       ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
     }
   }
+  // v263: the scrolling cloud layer — over the terrain, under the
+  // units and projectiles, so it reads as a shadow on the land.
+  drawCloudLayer();
   // Projectiles (with white tracer trails)
   ctx.lineCap = 'round';
   for (const p of S.projs) {
