@@ -1304,6 +1304,7 @@ const OCEAN_SHADES = [ // v123: lighter sky blue, centred on the XP orb
   [98, 164, 201], [66, 144, 188], [35, 125, 174], [3, 105, 161],
 ];
 const OCEAN_MINIMAP = '#7dd3fc'; // middle ocean shade = XP orb color, for the minimap
+const OCEAN_BASE_SHADE = 2; // v264: the ocean's sunny base shade — the palette is centred on shade 2 (the XP-orb blue); shade 0 is near-white, so a fixed-0 ocean reads as washed out now that clouds are a layer, not per-cell shade
 const BEACH_SHADES = [ // fixed sand yellow, light -> dark (not tied to the empty-color debug picker)
   // v253: darkest is the old 2nd-darkest; the 8 levels re-space evenly.
   [232, 213, 124], [220, 201, 115], [209, 190, 105], [197, 178, 96],
@@ -3274,7 +3275,9 @@ function newGame() {
       // Visual shade for empty cells — v263: the terrain stays at its
       // sunny base shade (0); the clouds are a scrolling layer now,
       // not per-cell shade, so nothing here varies by cell.
-      shade[i] = 0;
+      // v264: ocean cells use their own base shade (2) — shade 0 is
+      // near-white and the water read as washed out.
+      shade[i] = S.ocean[i] ? OCEAN_BASE_SHADE : 0;
       if (cave[i]) { cells[i] = EMPTY; continue; }
       cells[i] = WHITE;
       const m = 3 + Math.round(norm(raw[i]) * 7);
@@ -6304,7 +6307,7 @@ function spawnSparkle() {
 // clouds, no jump. The cloud clock is S.time (already saved, frozen
 // when paused).
 const SHADE_SEED_OFFSET = 424242;
-const CLOUD_PX_PER_CELL = 4; // pattern-canvas resolution — 4px per cell keeps the cloud edges smooth when the layer is drawn scaled up
+const CLOUD_PX_PER_CELL = 1; // v264: the pattern is exactly 1px per cell — the clouds are cell-sized, same as the grid, not smooth/blurry
 const CLOUD_TILE_BLEND_CELLS = 8; // the leftmost 8 cells blend toward the value one period right, so the left edge matches the right edge and the layer tiles horizontally
 const CLOUD_SCROLL_CELLS_PER_SEC = 0.67; // the layer slides ~2/3 cell/sec — a patch crosses the 100-cell map in ~2.5 min, the v257 pace
 const CLOUD_MAX_ALPHA = 0.4; // darkest cloud opacity (dark-navy overlay)
@@ -6366,7 +6369,7 @@ function drawCloudLayer() {
   const t = S.time || 0;
   const breathe = 1 + CLOUD_BREATHE_AMP * Math.sin((2 * Math.PI * t) / CLOUD_BREATHE_PERIOD);
   ctx.save();
-  ctx.imageSmoothingEnabled = true; // smooth the 4px/cell pattern as it scales up and slides sub-cell
+  ctx.imageSmoothingEnabled = false; // v264: cell-sized clouds — the 1px/cell pattern draws as sharp cell blocks, same as the grid (no blurry interpolation)
   ctx.globalAlpha = Math.max(0, Math.min(1, breathe));
   ctx.drawImage(S.cloudCanvas, -off, 0, mapW, mapH);
   ctx.drawImage(S.cloudCanvas, -off + mapW, 0, mapW, mapH);
