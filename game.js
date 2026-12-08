@@ -1304,7 +1304,7 @@ const OCEAN_SHADES = [ // v123: lighter sky blue, centred on the XP orb
   [98, 164, 201], [66, 144, 188], [35, 125, 174], [3, 105, 161],
 ];
 const OCEAN_MINIMAP = '#7dd3fc'; // middle ocean shade = XP orb color, for the minimap
-const OCEAN_BASE_SHADE = 2; // v264: the ocean's sunny base shade — the palette is centred on shade 2 (the XP-orb blue); shade 0 is near-white, so a fixed-0 ocean reads as washed out now that clouds are a layer, not per-cell shade
+const OCEAN_BASE_SHADE = 4; // v265: the ocean's sunny base shade — v264's shade 2 still read as mostly white on screen, so the water goes a clear medium blue; the cloud layer darkens it further under clouds
 const BEACH_SHADES = [ // fixed sand yellow, light -> dark (not tied to the empty-color debug picker)
   // v253: darkest is the old 2nd-darkest; the 8 levels re-space evenly.
   [232, 213, 124], [220, 201, 115], [209, 190, 105], [197, 178, 96],
