@@ -6294,10 +6294,11 @@ function spawnSparkle() {
 // v263: clouds are a scrolling LAYER, not per-cell shade. The old
 // per-cell re-sample made every cell snap between 8 discrete shade
 // steps — the jumping Sam found distracting. Now the same Perlin
-// noise is baked once into an offscreen canvas (smoothstep-crunch,
-// v260 edges) and the whole layer slides across the grid at a steady
-// sub-cell pace, so a cloud edge glides over a cell instead of the
-// cell snapping. The pattern tiles horizontally (sampled on a
+// noise is baked once into an offscreen canvas (v266: the gentle
+// pre-crunch gradient — the raw Perlin value drives the alpha
+// directly, no smoothstep squash) and the whole layer slides across
+// the grid at a steady sub-cell pace, so a cloud edge glides over a
+// cell instead of the cell snapping. The pattern tiles horizontally (sampled on a
 // cylinder), so the scroll wraps seamlessly; it will not always
 // align with the game grid, by design. The terrain underneath stays
 // at its sunny base shade (0) — the layer does the darkening.
@@ -6313,8 +6314,6 @@ const CLOUD_SCROLL_CELLS_PER_SEC = 0.67; // the layer slides ~2/3 cell/sec — a
 const CLOUD_MAX_ALPHA = 0.4; // darkest cloud opacity (dark-navy overlay)
 const CLOUD_BREATHE_AMP = 0.08; // slow grow/shrink pulse on the layer's opacity
 const CLOUD_BREATHE_PERIOD = 360; // seconds
-const CLOUD_CRUNCH_EDGE0 = 0.68; // v260: smoothstep start — below this the land is fully sunny
-const CLOUD_CRUNCH_EDGE1 = 0.88; // v260: smoothstep end — above this is fully dark cloud
 function buildCloudLayer() {
   // Bake the cloud pattern into an offscreen canvas, once per seed.
   // No-ops (leaves S.cloudCanvas null) where there is no real canvas
@@ -6346,9 +6345,9 @@ function buildCloudLayer() {
           nv = nvWrap + (nv - nvWrap) * t;
         }
         const cvv = Math.max(0, Math.min(1, nv));
-        const ct = Math.max(0, Math.min(1, (cvv - CLOUD_CRUNCH_EDGE0) / (CLOUD_CRUNCH_EDGE1 - CLOUD_CRUNCH_EDGE0)));
-        const cs = ct * ct * (3 - 2 * ct);
-        const a = Math.round(cs * CLOUD_MAX_ALPHA * 255);
+        // v266: gentle gradient — the raw Perlin value drives the alpha
+        // directly, no smoothstep crunch (the v260 squash is gone).
+        const a = Math.round(cvv * CLOUD_MAX_ALPHA * 255);
         const idx = (py * cw + px) * 4;
         data[idx] = 11; data[idx + 1] = 14; data[idx + 2] = 22; data[idx + 3] = a;
       }
@@ -8146,6 +8145,7 @@ function tryWaypointRemove(sx, sy) {
   const idx = S.waypoints.findIndex(w => w.x === cx && w.y === cy);
   if (idx < 0) return false;
   S.waypoints.splice(idx, 1);
+  S.gold += unitCost('waypoint'); // v266: deleting a waypoint refunds its full cost (5 gold) — moving waypoints after a cannon teleports is free, not a punishment
   spawnBurst(cx + 0.5, cy + 0.5, '#9ca3af'); // grey puff: marker gone
   if (!S.waypoints.length) {
     for (const t of S.turrets) {
